@@ -1,0 +1,12 @@
+# secrets
+.env
+
+# build output / local runtime
+/poc
+server.log
+runs/
+
+# large media
+samples/*.mp3
+samples/*.log
+.DS_Store

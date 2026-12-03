@@ -1,0 +1,138 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STT Bench</title>
+{{template "style"}}
+<script src="https://unpkg.com/htmx.org@2.0.4"></script>
+<script defer src="https://unpkg.com/alpinejs@3.14.8/dist/cdn.min.js"></script>
+</head><body><div class="wrap">
+<div class="top"><div class="logo">S</div><b>STT Bench</b><span>· Soniox vs Gemini on a live class</span></div>
+{{end}}
+{{define "foot"}}</div></body></html>{{end}}
+
+{{define "home"}}{{template "head"}}
+<div class="card" style="margin-bottom:14px">
+  <div class="muted" style="font-size:12px;margin-bottom:6px">Production live class · {{.Meta.Klass}} · {{.Meta.Subject}}</div>
+  <h1 class="bn">{{.Meta.Title}}</h1>
+  <div style="margin:14px 0 4px;display:flex;flex-wrap:wrap;gap:8px">
+    {{range .Meta.Topics}}<span class="chip bn">{{.}}</span>{{end}}
+  </div>
+  <div class="muted mono" style="font-size:12px;margin-top:12px">{{.AudioMin}} min of audio · extracted like anubadok (mp3, libmp3lame q2)</div>
+</div>
+
+<form method="post" action="/runs" class="card">
+  <h2>New comparison</h2>
+  <div class="grid2" style="margin-bottom:18px">
+    <label class="tog {{if not .HasSoniox}}off{{end}}"><input type="checkbox" name="soniox" {{if .HasSoniox}}checked{{else}}disabled{{end}}>
+      <span><b>Soniox</b> <span class="chip sx">{{.SonioxModel}}</span><small>Whole file in one async job · $0.10 per audio hour{{if not .HasSoniox}} · set SONIOX_API_KEY{{end}}</small></span></label>
+    <label class="tog {{if not .HasGemini}}off{{end}}"><input type="checkbox" name="gemini" {{if .HasGemini}}checked{{else}}disabled{{end}}>
+      <span><b>Gemini</b> <span class="chip">{{.GeminiModel}}</span><small>anubadok's flow: 55s chunks, 10 in parallel · priced from token usage{{if not .HasGemini}} · set GEMINI_API_KEY{{end}}</small></span></label>
+  </div>
+  <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-end" x-data="{len:10}">
+    <div><label class="f">Start at (min)</label><input type="number" name="from" value="0" min="0" step="1"></div>
+    <div><label class="f">Length (min) · 0 = whole class</label><input type="number" name="length" x-model.number="len" min="0" step="1"></div>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="chip" @click="len=10">10 min</button>
+      <button type="button" class="chip" @click="len=20">20 min</button>
+      <button type="button" class="chip" @click="len=0">whole class</button>
+    </div>
+    <label class="muted" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="diarize" style="accent-color:var(--sx)"> speaker labels</label>
+    <button class="btn" style="margin-left:auto">Run comparison</button>
+  </div>
+  <p class="dim" style="margin-top:14px;font-size:12px">Both engines get the same audio and the same Gemini segmentation call, so the timeline differences come from the transcript alone. Soniox files are deleted after each run.</p>
+</form>
+
+{{if .Runs}}<div class="card runs" style="margin-top:14px"><h2>Previous runs</h2>
+{{range .Runs}}<a href="/runs/{{.ID}}"><span class="bn">{{.Meta.Title}} <span class="dim mono">· {{clock .Dur}}</span></span><span class="muted mono">{{.ID}}{{if not .Done}} · running{{end}}</span></a>{{end}}</div>{{end}}
+{{template "foot"}}{{end}}
+
+{{define "run"}}{{template "head"}}
+<a href="/" class="muted" style="font-size:13px">← all runs</a>
+<h1 class="bn" style="margin:8px 0 4px">{{.Run.Meta.Title}}</h1>
+<div class="muted" style="margin-bottom:16px">{{.Run.Meta.Klass}} · {{.Run.Meta.Subject}} · clip from {{clock .Run.ClipFrom}}</div>
+<script>
+document.addEventListener('alpine:init',()=>{
+  Alpine.store('p',{t:0,follow:true,seek(s){const a=document.getElementById('aud');if(a){a.currentTime=s;a.play()}}});
+});
+</script>
+{{if .Run.Media}}<div class="player-gap"></div><div class="player" x-data><div style="display:flex;align-items:center;gap:14px">
+  <audio id="aud" controls preload="metadata" src="/media/{{.Run.ID}}" style="flex:1"
+    x-init="$el.addEventListener('timeupdate',()=>$store.p.t=$el.currentTime)"></audio>
+  <label class="chip" style="cursor:pointer;white-space:nowrap"><input type="checkbox" x-model="$store.p.follow" style="accent-color:var(--sx)"> auto-scroll</label>
+</div></div>{{end}}
+{{template "panel" .}}
+{{template "foot"}}{{end}}
+
+{{define "panel"}}
+<div id="panel" {{if .Running}}hx-get="/runs/{{.Run.ID}}/panel" hx-trigger="every 2s" hx-swap="outerHTML"{{end}}>
+{{if .Run.Err}}<div class="card"><div class="err">{{.Run.Err}}</div></div>{{end}}
+{{if and .Running (not .Engines)}}<div class="card muted">{{.Run.Stage}}…</div>{{end}}
+
+<div class="grid2">
+{{range .Engines}}
+<div class="card">
+  <div class="eh"><span class="dot {{if eq .Key "soniox"}}sx{{else}}gm{{end}}"></span><b>{{.Label}}</b>
+    {{if eq .Status "done"}}<span class="chip">done</span>{{else if eq .Status "error"}}<span class="chip" style="color:var(--bad)">failed</span>{{else}}<span class="chip">{{.Stage}}</span>{{end}}</div>
+  <div class="dim" style="font-size:12px;margin-bottom:12px">{{.Sub}}{{if .Model}} · {{.Model}}{{end}}</div>
+  {{if or (eq .Status "running") (eq .Status "pending")}}<div class="bar {{if eq .Key "soniox"}}sx{{else}}gm{{end}}"><i style="width:{{.Progress}}%"></i></div>{{end}}
+  {{if .Err}}<div class="err">{{.Err}}</div>{{end}}
+  {{if .Entries}}
+  <div class="stats">
+    <div class="stat"><div class="k">Transcription time</div><div class="v mono">{{secs .TranscribeMs}}</div><div class="s">{{f1 .Speed}}× realtime</div></div>
+    <div class="stat"><div class="k">Words</div><div class="v mono">{{.Words}}</div><div class="s">{{len .Entries}} lines</div></div>
+    <div class="stat"><div class="k">Total cost</div><div class="v mono">{{usd .Total}}</div><div class="s">{{usd .PerHour}} per audio hour</div></div>
+    {{if .ErrCalls}}<div class="stat"><div class="k">Wasted calls</div><div class="v mono">{{.ErrCalls}}</div><div class="s">{{usd .Waste}} paid, no transcript</div></div>{{end}}
+  </div>{{end}}
+</div>
+{{end}}
+</div>
+
+{{if or $.Saving $.Drift}}<div class="hl" style="margin-top:14px">
+  {{if $.Saving}}<span class="chip sx">Soniox is {{$.Saving}} {{$.SavingNote}}</span>{{end}}
+  {{if $.Drift}}<span class="chip">Topic starts differ by {{$.Drift}}s on average across {{$.DriftN}} shared topics</span>{{end}}
+</div>{{end}}
+
+{{if .AnyCost}}
+<div class="card" style="margin-top:14px">
+  <h2>Cost per engine</h2>
+  {{range .Engines}}{{if .Total}}
+  <div class="cost"><span><span class="dot {{if eq .Key "soniox"}}sx{{else}}gm{{end}}"></span> {{.Label}}</span>
+    <div class="stack" style="width:{{pct .CostPct}}%">
+      <i style="width:{{if .Total}}{{pct (mulPct .TranscribeUSD .Total)}}{{else}}0{{end}}%;background:{{if eq .Key "soniox"}}var(--sx){{else}}var(--gm){{end}}" title="transcription {{usd .TranscribeUSD}}"></i>
+      <i style="flex:1;background:repeating-linear-gradient(45deg,var(--line),var(--line) 4px,var(--s2) 4px,var(--s2) 8px)" title="segmentation {{usd .SegmentUSD}}"></i></div>
+    <span class="mono muted" style="text-align:right">{{usd .Total}}</span></div>
+  <div class="dim mono" style="margin:-4px 0 6px 102px;font-size:11.5px">transcription {{usd .TranscribeUSD}} · segmentation {{usd .SegmentUSD}}</div>
+  {{end}}{{end}}
+</div>{{end}}
+
+{{if or .Lanes .Density}}
+<div class="card" style="margin-top:14px" x-data="{dur: {{f1 .Dur}}}">
+  <h2>Timeline · click anywhere to jump the audio</h2>
+  <div class="tl">
+    <div></div><div class="ruler">{{range ticks .Dur}}<span style="left:{{pct .Left}}%">{{.Label}}</span>{{end}}</div>
+    <div>
+      {{range .Lanes}}<div class="lbl"><span class="dot {{if eq .Engine "soniox"}}sx{{else}}gm{{end}}"></span>{{.Title}}</div>{{end}}
+      {{range .Density}}<div class="lbl d"><span class="dot {{if eq .Engine "soniox"}}sx{{else}}gm{{end}}"></span>{{.Title}} · speech</div>{{end}}
+    </div>
+    <div class="tracks" @click="const r=$el.getBoundingClientRect();$store.p.seek(($event.clientX-r.left)/r.width*dur)">
+      {{range .Lanes}}<div class="lane" style="margin-bottom:6px">{{range .Blocks}}<div class="seg bn" title="{{.Tip}}" style="left:{{pct .Left}}%;width:{{pct .Width}}%;background:{{color .Color}}">{{.Label}}</div>{{end}}</div>{{end}}
+      {{range .Density}}{{$d := .}}<div class="lane d">{{range .Bars}}<div class="dn {{if eq $d.Engine "soniox"}}sx{{else}}gm{{end}}" style="left:{{pct .Left}}%;width:{{pct .Width}}%;height:{{pct .H}}%"></div>{{end}}</div>{{end}}
+      <div class="play" :style="`left:${$store.p.t/dur*100}%`"></div>
+    </div>
+  </div>
+  <div class="leg bn">{{range .Topics}}<span><i style="background:{{color .Color}}"></i>{{.Name}}</span>{{end}}</div>
+</div>{{end}}
+
+<div class="grid2" style="margin-top:14px" x-data>
+{{range .Engines}}{{if .Entries}}
+<div class="card">
+  <h2><span class="dot {{if eq .Key "soniox"}}sx{{else}}gm{{end}}"></span> {{.Label}} transcript</h2>
+  <div class="tr bn">
+  {{range .Entries}}<div class="ln" :class="{on: $store.p.t >= {{f1 .Start}} && $store.p.t < {{f1 .End}}}" @click="$store.p.seek({{f1 .Start}})"
+    x-effect="if ($store.p.follow && $store.p.t >= {{f1 .Start}} && $store.p.t < {{f1 .End}}) { const c = $el.parentElement, top = $el.offsetTop; if (top < c.scrollTop + 10 || top > c.scrollTop + c.clientHeight - 70) c.scrollTo({top: Math.max(0, top - c.clientHeight / 3), behavior: 'smooth'}) }">
+    <time class="mono">{{clock .Start}}</time><div>{{if .Speaker}}<span class="sp mono">S{{.Speaker}}</span>{{end}}{{.Text}}</div></div>{{end}}
+  </div>
+  {{if .Summary}}<details><summary>Summary</summary><div class="pre bn">{{.Summary}}</div></details>{{end}}
+</div>{{end}}{{end}}
+</div>
+</div>
+{{end}}
