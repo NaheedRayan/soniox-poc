@@ -81,6 +81,36 @@ type View struct {
 	SavingNote string
 	Running    bool
 	AnyCost    bool
+
+	// OpenCode LLM comparison
+	HasOpenCode  bool
+	Models       []ocModel
+	Defaults     map[string]bool
+	Sources      []*Engine // engines with a transcript to feed the models
+	LLMRows      []LLMRow
+	LLMRunning   bool
+	Judges       []*JudgeRun
+	Plan         string
+	GoUsage      *GoUsage
+	JudgeDefault string
+	HasOC        bool // an OpenCode key is set
+	HasGoogle    bool // Gemini-direct models are offered
+	JudgeOK      bool // at least one finished output to grade
+}
+
+// LLMRow is one priced segmentation call; Baseline marks the Gemini-direct
+// call the run already made, so every OpenCode model is read against it.
+type LLMRow struct {
+	*LLMResult
+	Baseline bool
+	Note     string
+	Prompt   int
+	PerHour  float64
+	CostPct  float64
+	VsBase   string
+	Topics   int
+	Q        Quality
+	Idx      int
 }
 
 func pct(v, dur float64) float64 {
@@ -225,7 +255,107 @@ func buildView(r *Run) *View {
 			}
 		}
 	}
+	v.Models, v.Defaults = ocModels, ocDefault
+	// The model comparison always runs on the Soniox transcript.
+	if e := r.Engines[llmSource]; e != nil && len(e.Entries) > 0 {
+		v.Sources = append(v.Sources, e)
+	}
+	buildLLM(v, r, colorOf)
 	return v
+}
+
+func buildLLM(v *View, r *Run, colorOf func(string) int) {
+	base := map[string]float64{} // source engine -> Gemini-direct segmentation cost
+	add := func(row LLMRow) {
+		row.Prompt = row.Fresh + row.CacheRead + row.CacheWrite
+		if r.Dur > 0 {
+			row.PerHour = row.USD / (r.Dur / 3600)
+		}
+		seen := map[string]bool{}
+		for _, s := range row.Segments {
+			seen[strings.TrimSpace(s.Topic)] = true
+		}
+		row.Topics = len(seen)
+		if e := r.Engines[row.Source]; e != nil && row.Status == "done" {
+			row.Q = measure(row.Segments, row.Summary, e.Entries, r.Meta.Topics, r.Dur, e.Segments)
+			if row.Baseline {
+				row.Q.HasDrift = false // it is the reference
+			}
+			v.JudgeOK = v.JudgeOK || len(row.Segments) > 0
+		}
+		row.Idx = len(v.LLMRows)
+		v.LLMRows = append(v.LLMRows, row)
+	}
+	for _, k := range []string{llmSource} {
+		e := r.Engines[k]
+		if e == nil {
+			continue
+		}
+		for _, c := range e.Calls {
+			if c.Kind == "segmentation" && c.Status == "ok" {
+				base[k] = c.USD
+				add(LLMRow{Baseline: true, Note: "current segmenter · Google direct, the run's own call", LLMResult: &LLMResult{
+					Model: c.Model, Label: c.Model, Vendor: "Google", Source: k, Status: "done",
+					Fresh: c.Prompt, Out: c.Out, USD: c.USD, Ms: c.Ms, Segments: e.Segments, Summary: e.Summary}})
+			}
+		}
+	}
+	for _, x := range r.LLM {
+		if x.Source != llmSource {
+			continue
+		}
+		m, _ := findModel(x.Model)
+		row := LLMRow{LLMResult: x, Note: m.Note}
+		if b := base[x.Source]; b > 0 && x.Status == "done" {
+			switch q := x.USD / b; {
+			case q == 0:
+				row.VsBase = "free"
+			case q < 1:
+				row.VsBase = fmt.Sprintf("%.0f× cheaper", 1/q)
+			default:
+				row.VsBase = fmt.Sprintf("%.1f× pricier", q)
+			}
+		}
+		if x.Status == "pending" || x.Status == "running" {
+			v.LLMRunning = true
+		}
+		add(row)
+	}
+	var max float64
+	for _, row := range v.LLMRows {
+		max = math.Max(max, row.USD)
+	}
+	for i := range v.LLMRows {
+		if max > 0 {
+			v.LLMRows[i].CostPct = v.LLMRows[i].USD / max * 100
+		}
+		x := v.LLMRows[i]
+		if x.Baseline || x.Status != "done" || len(x.Segments) == 0 {
+			continue
+		}
+		l := Lane{Engine: "llm", Title: x.Label}
+		for _, s := range x.Segments {
+			l.Blocks = append(l.Blocks, Block{
+				Left: pct(s.Start, r.Dur), Width: math.Max(0.4, pct(s.End-s.Start, r.Dur)),
+				Label: s.Topic, Color: colorOf(s.Topic), Start: s.Start,
+				Tip: fmt.Sprintf("%s · %s – %s", s.Topic, clockStr(s.Start), clockStr(s.End)),
+			})
+		}
+		v.Lanes = append(v.Lanes, l)
+	}
+	for _, j := range r.Judges {
+		if j.Source == llmSource {
+			v.Judges = append(v.Judges, j)
+		}
+	}
+	for _, j := range r.Judges {
+		if j.Status == "running" {
+			v.LLMRunning = true
+		}
+	}
+	if v.LLMRunning {
+		v.Running = true
+	}
 }
 
 func clockStr(s float64) string {

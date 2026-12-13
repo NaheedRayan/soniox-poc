@@ -21,7 +21,7 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	SonioxKey, GeminiKey                      string
+	SonioxKey, GeminiKey, OpenCodeKey         string
 	SonioxModel                               string
 	GeminiTranscribeModel, GeminiSegmentModel string
 	SonioxUSDPerHour                          float64
@@ -29,11 +29,13 @@ type Config struct {
 }
 
 type App struct {
-	cfg Config
-	st  *Store
-	sx  *Soniox
-	gm  *Gemini
-	tpl *template.Template
+	cfg  Config
+	st   *Store
+	sx   *Soniox
+	gm   *Gemini
+	oc   *OpenCode
+	plan string // go | zen
+	tpl  *template.Template
 }
 
 // loadDotEnv reads KEY=VALUE lines from ./.env. Only this folder's file is
@@ -85,6 +87,16 @@ func newStore(dir string) *Store {
 		if json.Unmarshal(b, &r) == nil {
 			if !r.Done { // server restarted mid-run
 				r.Done, r.Err = true, "interrupted by a server restart"
+			}
+			for _, x := range r.LLM {
+				if x.Status == "pending" || x.Status == "running" {
+					x.Status, x.Err = "error", "interrupted by a server restart"
+				}
+			}
+			for _, j := range r.Judges {
+				if j.Status == "running" {
+					j.Status, j.Err = "error", "interrupted by a server restart"
+				}
 			}
 			s.runs[r.ID] = &r
 		}
@@ -199,7 +211,7 @@ func (a *App) runPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a.render(w, "run", buildView(run))
+	a.render(w, "run", a.view(run))
 }
 
 func (a *App) panel(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +220,22 @@ func (a *App) panel(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a.render(w, "panel", buildView(run))
+	a.render(w, "panel", a.view(run))
+}
+
+// view builds the page model for both the full page and the polled panel,
+// so a refresh never loses the OpenCode settings.
+func (a *App) view(run *Run) *View {
+	v := buildView(run)
+	v.HasOpenCode, v.Plan, v.JudgeDefault = a.oc != nil, a.plan, defaultJudge()
+	v.HasOC, v.HasGoogle = a.oc != nil && a.oc.key != "", a.oc != nil && a.oc.googleKey != ""
+	// The allowance is only worth a request when the form is on screen.
+	if a.oc != nil && a.oc.key != "" && a.plan == "go" && !v.Running {
+		if u, err := a.oc.usage(); err == nil {
+			v.GoUsage = u
+		}
+	}
+	return v
 }
 
 func (a *App) media(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +250,7 @@ func (a *App) media(w http.ResponseWriter, r *http.Request) {
 func main() {
 	loadDotEnv(".env")
 	cfg := Config{
-		SonioxKey: env("SONIOX_API_KEY", ""), GeminiKey: env("GEMINI_API_KEY", ""),
+		SonioxKey: env("SONIOX_API_KEY", ""), GeminiKey: env("GEMINI_API_KEY", ""), OpenCodeKey: env("OPENCODE_API_KEY", ""),
 		SonioxModel:           env("SONIOX_MODEL", "stt-async-v6"),
 		GeminiTranscribeModel: env("GEMINI_TRANSCRIBE_MODEL", "gemini-3.1-pro-preview"),
 		GeminiSegmentModel:    env("GEMINI_SEGMENT_MODEL", "gemini-3.1-pro-preview"),
@@ -236,6 +263,7 @@ func main() {
 	if cfg.GeminiKey != "" {
 		a.gm = newGemini(cfg.GeminiKey)
 	}
+	setupModels(a, cfg.OpenCodeKey, cfg.GeminiKey)
 	a.tpl = template.Must(template.New("").Funcs(funcs).ParseFS(webFS, "web/*.html"))
 
 	mux := http.NewServeMux()
@@ -244,7 +272,9 @@ func main() {
 	mux.HandleFunc("GET /runs/{id}", a.runPage)
 	mux.HandleFunc("GET /runs/{id}/panel", a.panel)
 	mux.HandleFunc("GET /media/{id}", a.media)
+	mux.HandleFunc("POST /runs/{id}/llm", a.createLLMRun)
+	mux.HandleFunc("POST /runs/{id}/judge", a.createJudge)
 
-	fmt.Printf("soniox-poc on http://%s  (soniox key: %v, gemini key: %v)\n", cfg.Addr, a.sx != nil, a.gm != nil)
+	fmt.Printf("soniox-poc on http://%s  (soniox key: %v, gemini key: %v, opencode key: %v)\n", cfg.Addr, a.sx != nil, a.gm != nil, a.oc != nil)
 	log.Fatal(http.ListenAndServe(cfg.Addr, mux))
 }

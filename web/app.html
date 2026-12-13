@@ -104,13 +104,112 @@ document.addEventListener('alpine:init',()=>{
   {{end}}{{end}}
 </div>{{end}}
 
+{{if .Sources}}
+<div class="card" id="llm" style="margin-top:14px">
+  <h2>LLM cost · segmentation + summary{{if .HasOC}} · OpenCode {{if eq .Plan "go"}}Go{{else}}Zen{{end}}{{end}}{{if .HasGoogle}} · Gemini direct{{end}}</h2>
+  <p class="dim" style="font-size:12px;margin:-4px 0 12px">Every model gets the exact segmentation prompt the run already sent to Gemini, over the same <b>Soniox transcript</b>, so each row is directly comparable with the current Gemini row at the top. Cost is computed from the token usage each call reports × {{if .HasGoogle}}Google's paid-tier price list for the Gemini-direct models (aistudio.google.com/docs/pricing, read 2026-12-13), and {{end}}{{if eq .Plan "go"}}the Go plan's live catalog prices (what the call draws from the plan's allowance; same per-token rates you'd pay as API spend){{else}}the Zen price list (opencode.ai/docs/zen, read 2026-12-13){{end}}. A reply that isn't valid JSON is retried up to 3 times, as anubadok does; every attempt is counted in the cost.</p>
+  {{if .LLMRows}}
+  <div style="overflow-x:auto"><table class="lt">
+    <thead><tr><th>Model</th><th class="r">Input tok</th><th class="r">Cached</th><th class="r">Output tok</th><th>Cost</th><th class="r">Per audio hr</th><th class="r">vs baseline</th><th class="r">Time</th><th class="r">Topics</th></tr></thead>
+    <tbody>{{range .LLMRows}}
+    <tr{{if .Baseline}} class="base"{{end}}>
+      <td><b>{{.Label}}</b> <span class="dim">{{.Vendor}}</span>{{if .Note}}<div class="dim" style="font-size:11px">{{.Note}}</div>{{end}}
+        {{if .Err}}<div class="err" style="font-size:11.5px;margin-top:4px">{{.Err}}</div>{{end}}</td>
+      {{if or (eq .Status "pending") (eq .Status "running")}}<td colspan="8" class="muted">{{.Status}}{{if gt .Attempts 0}} · retrying, attempt {{add1 .Attempts}} of 3{{end}}…</td>{{else}}
+      <td class="r mono">{{.Prompt}}</td>
+      <td class="r mono">{{if or .CacheRead .CacheWrite}}{{.CacheRead}}{{if .CacheWrite}} / w{{.CacheWrite}}{{end}}{{else}}–{{end}}</td>
+      <td class="r mono">{{.Out}}</td>
+      <td style="min-width:150px"><div style="display:flex;align-items:center;gap:8px"><div class="lbar"><i style="width:{{pct .CostPct}}%"></i></div><span class="mono">{{usd .USD}}</span>{{if gt .Attempts 1}}<span class="chip" title="calls made; failed attempts are paid for too">{{.Attempts}} tries</span>{{end}}{{if gt .Factor 1.0}}<span class="chip" title="peak-hour multiplier applied">{{f1 .Factor}}×</span>{{end}}</div></td>
+      <td class="r mono">{{usd .PerHour}}</td>
+      <td class="r mono">{{if .Baseline}}<span class="dim">base</span>{{else}}{{.VsBase}}{{end}}</td>
+      <td class="r mono">{{secs .Ms}}</td>
+      <td class="r mono">{{if .Topics}}{{.Topics}}{{else}}–{{end}}</td>{{end}}
+    </tr>{{end}}</tbody>
+  </table></div>
+  <div class="grid2" style="margin-top:10px">{{range .LLMRows}}{{if and (not .Baseline) .Summary}}
+    <details><summary>{{.Label}} summary</summary><div class="pre bn">{{.Summary}}</div></details>{{end}}{{end}}</div>
+  {{end}}
+  {{if .Running}}{{if .LLMRunning}}<p class="muted" style="margin-top:12px">Models are running… the table fills in as each one answers.</p>{{end}}
+  {{else if .HasOpenCode}}
+  {{if .GoUsage}}<div class="dim mono" style="font-size:12px;margin-top:12px">Go allowance used:{{range $k, $u := .GoUsage.Usage}} {{$k}} {{f0 $u.Percent}}%{{end}}</div>{{end}}
+  <form method="post" action="/runs/{{.Run.ID}}/llm" style="margin-top:14px">
+    {{if .HasOC}}<div class="f" style="margin:4px 0 8px">OpenCode {{if eq .Plan "go"}}Go{{else}}Zen{{end}}</div>
+    <div class="mgrid">{{range .Models}}{{if ne .Provider "google"}}{{template "mcard" (dict "M" . "D" $.Defaults)}}{{end}}{{end}}</div>{{end}}
+    {{if .HasGoogle}}<div class="f" style="margin:14px 0 8px">Gemini · Google direct <span class="dim" style="text-transform:none;letter-spacing:0">(your GEMINI_API_KEY, same route as the current segmenter; Google's paid-tier prices)</span></div>
+    <div class="mgrid">{{range .Models}}{{if eq .Provider "google"}}{{template "mcard" (dict "M" . "D" $.Defaults)}}{{end}}{{end}}</div>{{end}}
+    <button class="btn" style="margin-top:12px">Run selected models</button>
+  </form>
+  {{else}}<p class="muted" style="margin-top:12px">Set OPENCODE_API_KEY in .env and restart to run models.</p>{{end}}
+</div>{{end}}
+
+{{if .JudgeOK}}
+<div class="card" id="quality" style="margin-top:14px">
+  <h2>Quality · segmentation + summary</h2>
+  <p class="dim" style="font-size:12px;margin:-4px 0 12px">Automatic checks are free and computed here. <b>Grounded</b> = share of each segment's text found in the transcript within ±15s of where the segment says it is (low = paraphrased, invented, or wrong timestamps). <b>Boundaries</b> = mean distance from each topic change to the nearest one in the Gemini-direct baseline (the current segmenter).</p>
+  <div style="overflow-x:auto"><table class="lt">
+    <thead><tr><th>Model</th><th>Expected topics</th><th class="r">Other topics</th><th class="r">Covers clip</th><th class="r">Overlap / max gap</th><th class="r">Grounded text</th><th class="r">Boundaries vs base</th><th>Summary</th></tr></thead>
+    <tbody>{{range .LLMRows}}{{if eq .Status "done"}}
+    <tr{{if .Baseline}} class="base"{{end}}>
+      <td><b>{{.Label}}</b>{{if .Baseline}} <span class="dim">current</span>{{end}}</td>
+      <td><span class="mono {{if lt .Q.TopicsHit .Q.TopicsTotal}}warn{{end}}">{{.Q.TopicsHit}}/{{.Q.TopicsTotal}}</span>{{if .Q.Missing}} <span class="dim bn" style="font-size:11.5px">missing: {{range $i, $m := .Q.Missing}}{{if $i}}, {{end}}{{$m}}{{end}}</span>{{end}}</td>
+      <td class="r mono">{{.Q.Extra}}</td>
+      <td class="r mono {{if lt .Q.Coverage 90.0}}warn{{end}}">{{f0 .Q.Coverage}}%</td>
+      <td class="r mono">{{f0 .Q.OverlapSec}}s / {{f0 .Q.MaxGapSec}}s{{if .Q.OutOfOrder}} <span class="warn">· {{.Q.OutOfOrder}} out of order</span>{{end}}</td>
+      <td class="r mono">{{if .Q.HasGrounded}}<span class="{{if lt .Q.Grounded 80.0}}warn{{end}}">{{f0 .Q.Grounded}}%</span>{{else}}<span class="warn">no text</span>{{end}}</td>
+      <td class="r mono">{{if .Q.HasDrift}}±{{f0 .Q.BoundaryDrift}}s{{else}}–{{end}}</td>
+      <td class="mono" style="white-space:nowrap">{{.Q.SumWords}} words · <span class="{{if or (lt .Q.SumParas 3) (gt .Q.SumParas 5)}}warn{{end}}">{{.Q.SumParas}} ¶</span> · <span class="{{if lt .Q.SumBengali 90.0}}warn{{end}}">{{f0 .Q.SumBengali}}% bn</span></td>
+    </tr>{{end}}{{end}}</tbody>
+  </table></div>
+
+  {{range .Judges}}
+  <h3 style="margin:18px 0 8px;font-size:14px">Blind judge · {{.JudgeLabel}}
+    <span class="dim mono" style="font-weight:400">{{if eq .Status "done"}}· {{usd .USD}} · {{secs .Ms}}{{else if eq .Status "running"}}· grading…{{end}}</span></h3>
+  {{if .Err}}<div class="err">{{.Err}}</div>{{end}}
+  {{if .Items}}<div style="overflow-x:auto"><table class="lt">
+    <thead><tr><th class="r">#</th><th>Model</th><th class="r">Segmentation</th><th class="r">Faithful</th><th class="r">Coverage</th><th class="r">Bengali</th><th class="r">Overall</th><th>Judge's note</th></tr></thead>
+    <tbody>{{range .Items}}<tr>
+      <td class="r mono">{{if .Rank}}{{.Rank}}{{else}}–{{end}}</td>
+      <td><b>{{.Label}}</b> <span class="dim mono">({{.Blind}})</span></td>
+      <td class="r"><span class="sc {{sc .Segmentation}}">{{.Segmentation}}</span></td>
+      <td class="r"><span class="sc {{sc .Faithfulness}}">{{.Faithfulness}}</span></td>
+      <td class="r"><span class="sc {{sc .Coverage}}">{{.Coverage}}</span></td>
+      <td class="r"><span class="sc {{sc .Language}}">{{.Language}}</span></td>
+      <td class="r"><span class="sc {{sc .Overall}}"><b>{{.Overall}}</b></span></td>
+      <td style="font-size:12.5px">{{.Note}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{end}}
+  {{end}}
+
+  {{if and $.HasOpenCode (not $.Running)}}
+  <form method="post" action="/runs/{{.Run.ID}}/judge" style="margin-top:16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    <label class="f" style="margin:0">Judge</label>
+    <select name="judge">{{range .Models}}<option value="{{.ID}}" {{if eq .ID $.JudgeDefault}}selected{{end}}>{{.Label}} (${{.In}}/${{.Out}})</option>{{end}}</select>
+    <button class="btn">Grade all outputs</button>
+    <span class="dim" style="font-size:12px;flex-basis:100%">One call: the judge reads the full transcript and every finished output for it, labelled A, B, C… in shuffled order, and scores them on one scale. It costs about one transcript's worth of input tokens at the judge's price. A judge may favour its own vendor's style, so run a second judge from another vendor and compare.</span>
+  </form>{{end}}
+
+  <div x-data="{a:0,b:{{if gt (len .LLMRows) 1}}1{{else}}0{{end}}}" style="margin-top:20px">
+    <h3 style="margin:0 0 8px;font-size:14px">Side by side</h3>
+    <div class="grid2">
+      {{range $side := list "a" "b"}}
+      <div>
+        <select x-model.number="{{$side}}" style="width:100%;margin-bottom:10px">{{range $.LLMRows}}{{if eq .Status "done"}}<option value="{{.Idx}}">{{.Label}}{{if .Baseline}} (current){{end}}</option>{{end}}{{end}}</select>
+        {{range $.LLMRows}}{{if eq .Status "done"}}<div x-show="{{$side}} === {{.Idx}}" x-cloak>
+          <div class="cmp bn">{{range .Segments}}<div class="cs" @click="$store.p.seek({{f1 .Start}})"><time class="mono">{{clock .Start}}–{{clock .End}}</time> <b>{{.Topic}}</b><div class="dim">{{trunc .Text 220}}</div></div>{{end}}</div>
+          <div class="pre bn" style="margin-top:10px">{{.Summary}}</div>
+        </div>{{end}}{{end}}
+      </div>{{end}}
+    </div>
+  </div>
+</div>{{end}}
+
 {{if or .Lanes .Density}}
 <div class="card" style="margin-top:14px" x-data="{dur: {{f1 .Dur}}}">
   <h2>Timeline · click anywhere to jump the audio</h2>
   <div class="tl">
     <div></div><div class="ruler">{{range ticks .Dur}}<span style="left:{{pct .Left}}%">{{.Label}}</span>{{end}}</div>
     <div>
-      {{range .Lanes}}<div class="lbl"><span class="dot {{if eq .Engine "soniox"}}sx{{else}}gm{{end}}"></span>{{.Title}}</div>{{end}}
+      {{range .Lanes}}<div class="lbl"><span class="dot {{if eq .Engine "soniox"}}sx{{else if eq .Engine "llm"}}llm{{else}}gm{{end}}"></span>{{.Title}}</div>{{end}}
       {{range .Density}}<div class="lbl d"><span class="dot {{if eq .Engine "soniox"}}sx{{else}}gm{{end}}"></span>{{.Title}} · speech</div>{{end}}
     </div>
     <div class="tracks" @click="const r=$el.getBoundingClientRect();$store.p.seek(($event.clientX-r.left)/r.width*dur)">
@@ -136,3 +235,6 @@ document.addEventListener('alpine:init',()=>{
 </div>
 </div>
 {{end}}
+
+{{define "mcard"}}<label class="mm"><input type="checkbox" name="model" value="{{.M.ID}}" {{if index .D .M.ID}}checked{{end}}>
+        <span><b>{{.M.Label}}</b> <span class="dim">{{if ne .M.Provider "google"}}{{.M.Vendor}}{{end}}</span><small class="mono">${{.M.In}} in · ${{.M.Out}} out /1M{{if .M.Note}} · {{.M.Note}}{{end}}</small></span></label>{{end}}

@@ -78,4 +78,6 @@ type Run struct {
 	Err      string             `json:"err,omitempty"`
 	Engines  map[string]*Engine `json:"engines"`
 	Media    string             `json:"media"`
+	LLM      []*LLMResult       `json:"llm,omitempty"`    // OpenCode segmentation comparison
+	Judges   []*JudgeRun        `json:"judges,omitempty"` // blind LLM grading of those outputs
 }

@@ -35,3 +35,30 @@ func init() {
 		return a / b * 100
 	}
 }
+
+func init() {
+	funcs["sc"] = func(n int) string {
+		if n < 1 || n > 5 {
+			return ""
+		}
+		return fmt.Sprintf("s%d", n)
+	}
+	funcs["list"] = func(xs ...string) []string { return xs }
+	funcs["trunc"] = func(s string, n int) string {
+		r := []rune(s)
+		if len(r) <= n {
+			return s
+		}
+		return string(r[:n]) + "…"
+	}
+}
+
+func init() {
+	funcs["dict"] = func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+}
